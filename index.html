@@ -183,9 +183,6 @@
         .tab-btn.warranty-tab { background-color: #CF9E9E; color: #3a1a1a; }
         .tab-btn.warranty-tab.active { background-color: #B58484; color: #fff; }
 
-        .tab-btn.report-tab { background-color: #5B5B00; color: #fff; }
-        .tab-btn.report-tab.active { background-color: #454500; color: #fff; }
-
         .tab-btn.log-tab { background-color: #81C0C0; color: #113333; }
         .tab-btn.log-tab.active { background-color: #5FA5A5; color: #fff; }
 
@@ -363,28 +360,6 @@
 
     <div id="dynamic-content-area"></div>
 
-    <!-- 每日回報頁籤 -->
-    <div id="report-content-pane" style="display: none;">
-        <div class="sub-container">
-            <h2 style="color: #3182ce; margin-top:0;">📋 當日回報文字預覽</h2>
-            <div style="margin: 15px 0; display: flex; gap: 15px; align-items: center; flex-wrap: wrap;">
-                <div>
-                    選擇日期：
-                    <select id="report-date-select" onchange="generateReport()" style="padding: 6px; font-size: 14px;"></select>
-                </div>
-                <div>
-                    <strong>自動偵測出工案場：</strong>
-                    <span id="detected-sites-tag" style="color: #38a169; font-weight: bold; margin-left: 5px;"></span>
-                </div>
-            </div>
-            <div class="report-section">
-                <h3>當日回報文字預覽</h3>
-                <div class="report-box" id="report-output">載入中...</div>
-                <button class="btn btn-green" style="font-size: 15px; padding: 8px 16px;" onclick="copyReport()">一鍵複製回報內容</button>
-            </div>
-        </div>
-    </div>
-
     <!-- 施工日誌填報頁籤 -->
     <div id="log-content-pane" style="display: none;">
         <div class="sub-container">
@@ -422,8 +397,11 @@
                 </div>
             </div>
             <div style="margin-bottom: 15px;">
-                <label style="display: block; margin-bottom: 5px;"><strong>今日施工進度⬇️：</strong></label>
-                <textarea id="log-progress" rows="3" onblur="formatProgressOnBlur(this)" oninput="saveLogData()" style="width: 100%; padding: 8px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; font-size: 14px;" placeholder="可自由換行打字，移開游標或複製時自動加上藍色數字編號"></textarea>
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; flex-wrap: wrap; gap: 8px;">
+                    <label><strong>今日施工進度⬇️：</strong> <span style="font-size: 12px; color: #2b6cb0;">（自動帶入該日上／下午施工項目，亦可直接修改）</span></label>
+                    <button type="button" class="btn btn-sm btn-teal" onclick="syncProjectItemsToLogProgress(true)">🔄 重新從施工項目帶入</button>
+                </div>
+                <textarea id="log-progress" rows="3" onblur="formatProgressOnBlur(this)" oninput="onManualProgressInput(this)" style="width: 100%; padding: 8px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; font-size: 14px;" placeholder="自動帶入當日施工項目；亦可自由換行打字，移開游標或複製時自動加上藍色數字編號"></textarea>
             </div>
             <h3>📊 各工種出工人數細目：</h3>
             <div class="log-grid" id="log-trades-grid"></div>
@@ -501,10 +479,191 @@
         return (workersArray || []).length + (parseInt(otherCount) || 0);
     }
 
+    function getDaysInMinguoMonth(yearStr, monthStr) {
+        let y = parseInt(yearStr, 10);
+        let m = parseInt(monthStr, 10);
+        if (isNaN(y) || isNaN(m)) return 30;
+        let westernYear = y + 1911;
+        return new Date(westernYear, m, 0).getDate();
+    }
+
+    function getPreviousMonthKey(yearStr, monthStr) {
+        let y = parseInt(yearStr, 10);
+        let m = parseInt(monthStr, 10);
+        if (isNaN(y) || isNaN(m)) return null;
+
+        let prevY = m === 1 ? y - 1 : y;
+        let prevM = m === 1 ? 12 : m - 1;
+        let candidate = `${prevY}年${prevM}月`;
+        if (appData[candidate]) return candidate;
+
+        let targetVal = y * 12 + m;
+        let earlierKeys = Object.keys(appData)
+            .map(k => {
+                let ym = k.match(/^(\d+)年(\d+)月$/);
+                if (!ym) return null;
+                let ky = parseInt(ym[1], 10);
+                let km = parseInt(ym[2], 10);
+                return { key: k, score: ky * 12 + km };
+            })
+            .filter(item => item && item.score < targetVal)
+            .sort((a, b) => b.score - a.score);
+
+        return earlierKeys.length > 0 ? earlierKeys[0].key : null;
+    }
+
+    function formatLinesWithBlueNumbers(rawText) {
+        if (!rawText || !rawText.trim()) return '';
+        let lines = rawText.split('\n');
+        let blueBoxNums = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
+        return lines.map((line, idx) => {
+            let clean = line.replace(/^((?:\d{1,2}(?:\uFE0F?\u20E3)?|[①-⑽➊-➓])[\.、\s]*)/, '').trim();
+            if (!clean) return '';
+            let numSymbol = (idx < 10) ? blueBoxNums[idx] : `${idx + 1}.`;
+            return `${numSymbol} ${clean}`;
+        }).filter(l => l !== '').join('\n');
+    }
+
+    function buildCombinedProjectProgress(dayRow) {
+        if (!dayRow) return '';
+        let items = [];
+        let seen = new Set();
+        [dayRow.amProject, dayRow.pmProject].forEach(proj => {
+            if (!proj || !proj.trim()) return;
+            proj.split('\n').forEach(line => {
+                let clean = line.replace(/^((?:\d{1,2}(?:\uFE0F?\u20E3)?|[①-⑽➊-➓])[\.、\s]*)/, '').trim();
+                if (clean && !seen.has(clean)) {
+                    seen.add(clean);
+                    items.push(clean);
+                }
+            });
+        });
+        return formatLinesWithBlueNumbers(items.join('\n'));
+    }
+
+    function createEmptySiteMonthPayload(siteId, daysCount, workersList = null, templateCustomTrades = null) {
+        let workers = Array.isArray(workersList) ? [...workersList] : [...defaultWorkers];
+        let customTradesTpl = Array.isArray(templateCustomTrades)
+            ? templateCustomTrades.map(ct => ({ name: ct.name || '自訂工', val: '' }))
+            : [
+                { name: "自訂工1", val: "" },
+                { name: "自訂工2", val: "" },
+                { name: "自訂工3", val: "" }
+            ];
+
+        let dayList = [];
+        let siteLogs = {};
+        for (let i = 1; i <= daysCount; i++) {
+            dayList.push({
+                dayIndex: i,
+                dateStr: `${i}日`,
+                amWorkers: [],
+                amOtherCount: 0,
+                amProject: '',
+                amTime: '',
+                amPhotoName: '',
+                amPhoto: '',
+                amPhotoUrl: '',
+                pmWorkers: [],
+                pmOtherCount: 0,
+                pmProject: '',
+                pmTime: '',
+                pmPhotoName: '',
+                pmPhoto: '',
+                pmPhotoUrl: '',
+                note: ''
+            });
+            siteLogs[i] = {
+                selectedSiteId: siteId,
+                weatherAm: '晴',
+                weatherPm: '晴',
+                workersSummary: '',
+                progress: '',
+                progressManual: false,
+                trades: {},
+                customTrades: JSON.parse(JSON.stringify(customTradesTpl)),
+                sampling: '',
+                notice: '',
+                important: ''
+            };
+        }
+        return {
+            data: { workers: workers, days: dayList },
+            logs: siteLogs
+        };
+    }
+
+    // 將上個月（例如 115年12月）的工程同步到目標月份（例如 116年1月），除非該工程在目標月份已被手動刪除
+    function syncSitesFromPreviousMonth(targetMonthKey) {
+        if (!targetMonthKey || !appData[targetMonthKey]) return false;
+        let parsed = parseYearAndMonth(targetMonthKey);
+        let prevKey = getPreviousMonthKey(parsed.year, parsed.month);
+        if (!prevKey || !appData[prevKey]) return false;
+
+        let srcMonth = appData[prevKey];
+        let dstMonth = appData[targetMonthKey];
+        if (!Array.isArray(srcMonth.sites)) return false;
+        if (!Array.isArray(dstMonth.sites)) dstMonth.sites = [];
+        if (!Array.isArray(dstMonth.deletedSiteIds)) dstMonth.deletedSiteIds = [];
+        if (!dstMonth.data) dstMonth.data = {};
+        if (!dstMonth.logs) dstMonth.logs = {};
+        if (!dstMonth.meta) dstMonth.meta = {};
+        if (!dstMonth.customSiteNames) dstMonth.customSiteNames = {};
+
+        let daysCount = getDaysInMinguoMonth(parsed.year, parsed.month);
+        let changed = false;
+
+        srcMonth.sites.forEach(srcSite => {
+            if (srcSite.isWarrantyRoot) return;
+            // 若該案場已在目標月份被手動刪除，則不再自動加回
+            if (dstMonth.deletedSiteIds.includes(srcSite.id)) return;
+
+            let existing = dstMonth.sites.find(s => s.id === srcSite.id);
+            if (!existing) {
+                let clonedSite = JSON.parse(JSON.stringify(srcSite));
+                let warrantyIdx = dstMonth.sites.findIndex(s => s.isWarrantyRoot);
+                if (warrantyIdx !== -1) {
+                    dstMonth.sites.splice(warrantyIdx, 0, clonedSite);
+                } else {
+                    dstMonth.sites.push(clonedSite);
+                }
+
+                let srcSiteData = srcMonth.data ? srcMonth.data[srcSite.id] : null;
+                let srcWorkers = (srcSiteData && Array.isArray(srcSiteData.workers)) ? srcSiteData.workers : defaultWorkers;
+                let srcSiteLogs = srcMonth.logs ? srcMonth.logs[srcSite.id] : null;
+                let lastLog = srcSiteLogs ? srcSiteLogs[Object.keys(srcSiteLogs).slice(-1)[0]] : null;
+                let tplCustomTrades = lastLog ? lastLog.customTrades : null;
+
+                let payload = createEmptySiteMonthPayload(srcSite.id, daysCount, srcWorkers, tplCustomTrades);
+                dstMonth.data[srcSite.id] = payload.data;
+                dstMonth.logs[srcSite.id] = payload.logs;
+
+                let srcMeta = srcMonth.meta ? srcMonth.meta[srcSite.id] : null;
+                dstMonth.meta[srcSite.id] = srcMeta
+                    ? JSON.parse(JSON.stringify(srcMeta))
+                    : { startDate: '', duration: 0, durationType: '日曆天', extension: 0, suspensionDate: '', resumptionDate: '' };
+
+                let srcTitle = (srcMonth.customSiteNames && srcMonth.customSiteNames[srcSite.id]) || srcSite.title || srcSite.name;
+                dstMonth.customSiteNames[srcSite.id] = srcTitle;
+                changed = true;
+            } else {
+                // 若案場已存在且沒有自訂覆寫，保持分頁顯示名稱同步
+                if (!existing.customRenamed && existing.name !== srcSite.name) {
+                    existing.name = srcSite.name;
+                    changed = true;
+                }
+            }
+        });
+
+        return changed;
+    }
+
     function getInitialDB() {
         let db = {};
         let months = ['115年9月', '115年10月'];
         months.forEach(m => {
+            let parsed = parseYearAndMonth(m);
+            let daysCount = getDaysInMinguoMonth(parsed.year, parsed.month);
             db[m] = { 
                 sites: [
                     { id: 'qigu', name: '七股', title: '七股區圖書館耐震補強工程' },
@@ -513,6 +672,7 @@
                     { id: 'company', name: '公司', title: '公司內部行政作業' },
                     { id: 'warranty_pool', name: '保固中案場', title: '保固中各維修案場管理', isWarrantyRoot: true, fixed: true }
                 ], 
+                deletedSiteIds: [],
                 data: {}, 
                 logs: {}, 
                 meta: {}, 
@@ -525,48 +685,9 @@
             };
             db[m].sites.forEach(site => {
                 if (site.isWarrantyRoot) return;
-                let daysCount = m.includes('9月') ? 30 : 31;
-                let dayList = [];
-                let siteLogs = {};
-                for (let i = 1; i <= daysCount; i++) {
-                    dayList.push({ 
-                        dayIndex: i, 
-                        dateStr: `${i}日`, 
-                        amWorkers: [], 
-                        amOtherCount: 0, 
-                        amProject: '', 
-                        amTime: '', 
-                        amPhotoName: '', 
-                        amPhoto: '', 
-                        amPhotoUrl: '', 
-                        pmWorkers: [], 
-                        pmOtherCount: 0, 
-                        pmProject: '', 
-                        pmTime: '', 
-                        pmPhotoName: '', 
-                        pmPhoto: '', 
-                        pmPhotoUrl: '', 
-                        note: '' 
-                    });
-                    siteLogs[i] = { 
-                        selectedSiteId: site.id, 
-                        weatherAm: "晴", 
-                        weatherPm: "晴", 
-                        workersSummary: "", 
-                        progress: "", 
-                        trades: {}, 
-                        customTrades: [
-                            { name: "自訂工1", val: "" },
-                            { name: "自訂工2", val: "" },
-                            { name: "自訂工3", val: "" }
-                        ], 
-                        sampling: "", 
-                        notice: "", 
-                        important: "" 
-                    };
-                }
-                db[m].data[site.id] = { workers: [...defaultWorkers], days: dayList };
-                db[m].logs[site.id] = siteLogs;
+                let payload = createEmptySiteMonthPayload(site.id, daysCount);
+                db[m].data[site.id] = payload.data;
+                db[m].logs[site.id] = payload.logs;
                 db[m].meta[site.id] = { startDate: '', duration: 0, durationType: '日曆天', extension: 0, suspensionDate: '', resumptionDate: '' };
                 db[m].customSiteNames[site.id] = site.title; 
             });
@@ -588,9 +709,10 @@
         }
         Object.keys(appData).forEach(m => {
             if (!appData[m] || typeof appData[m] !== 'object') {
-                appData[m] = { sites: [], data: {}, logs: {}, meta: {}, customSiteNames: {}, warrantySubSites: {} };
+                appData[m] = { sites: [], deletedSiteIds: [], data: {}, logs: {}, meta: {}, customSiteNames: {}, warrantySubSites: {} };
             }
             if (!Array.isArray(appData[m].sites)) appData[m].sites = [];
+            if (!Array.isArray(appData[m].deletedSiteIds)) appData[m].deletedSiteIds = [];
             if (!appData[m].sites.some(s => s.id === 'warranty_pool')) {
                 appData[m].sites.push({ id: 'warranty_pool', name: '保固中案場', title: '保固中各維修案場管理', isWarrantyRoot: true, fixed: true });
             }
@@ -635,6 +757,9 @@
         : (availableMonths[availableMonths.length - 1] || '115年9月');
 
     let currentMonth = initialMonth;
+    if (syncSitesFromPreviousMonth(currentMonth)) {
+        saveDB();
+    }
     let currentSiteId = (appData[currentMonth] && appData[currentMonth].sites && appData[currentMonth].sites[0]) ? appData[currentMonth].sites[0].id : 'qigu';
 
     function saveDB() {
@@ -643,6 +768,17 @@
         } catch (e) {
             console.warn("本機快取寫入失敗或空間已滿");
         }
+    }
+
+    function mergeCloudDataSafely(cloudData) {
+        if (!cloudData || typeof cloudData !== 'object') return appData;
+        let merged = Object.assign({}, cloudData);
+        Object.keys(appData).forEach(localKey => {
+            if (!Object.prototype.hasOwnProperty.call(merged, localKey)) {
+                merged[localKey] = appData[localKey];
+            }
+        });
+        return merged;
     }
 
     async function saveToCloud() {
@@ -677,8 +813,13 @@
                 throw new Error("Google Apps Script 存取權限不足，回傳了登入頁面。請至 Apps Script 將「誰可以存取」設定為碼「所有人 (Anyone)」並重新部署！");
             }
             if (json && json.data && Object.keys(json.data).length > 0) {
-                appData = json.data;
+                let prevSelectedMonth = currentMonth;
+                appData = mergeCloudDataSafely(json.data);
                 checkDBIntegrity();
+                if (appData[prevSelectedMonth]) {
+                    currentMonth = prevSelectedMonth;
+                }
+                syncSitesFromPreviousMonth(currentMonth);
                 saveDB();
                 initUI();
                 if (syncStatus) syncStatus.innerText = "已從雲端載入最新資料！";
@@ -722,7 +863,7 @@
         if (!yearSelect || !monthSelect) return;
         
         let years = Array.from(new Set(Object.keys(appData).map(k => parseYearAndMonth(k).year)));
-        years.sort();
+        years.sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
         
         let curInfo = parseYearAndMonth(currentMonth);
 
@@ -748,19 +889,26 @@
     }
 
     function switchYear(year) {
-        let monthsInYear = Object.keys(appData).filter(k => k.startsWith(year));
+        let monthsInYear = Object.keys(appData)
+            .filter(k => k.startsWith(year))
+            .sort((a, b) => parseInt(parseYearAndMonth(a).month, 10) - parseInt(parseYearAndMonth(b).month, 10));
         if (monthsInYear.length > 0) {
-            switchMonth(monthsInYear[0]);
+            switchMonth(monthsInYear[monthsInYear.length - 1]);
         }
     }
 
     function switchMonth(month) {
         let curInfo = parseYearAndMonth(currentMonth);
-        let targetKey = curInfo.year + (month.includes('月') ? month : (month + '月'));
+        let targetKey = month.includes('年')
+            ? month
+            : (curInfo.year + (month.includes('月') ? month : (month + '月')));
         if (appData[targetKey]) {
             currentMonth = targetKey;
+            if (syncSitesFromPreviousMonth(currentMonth)) {
+                saveDB();
+            }
             let monthSites = appData[currentMonth].sites || [];
-            if (!['report_tab', 'log_tab', 'export_tab'].includes(currentSiteId) && !monthSites.some(s => s.id === currentSiteId)) {
+            if (!['log_tab', 'export_tab'].includes(currentSiteId) && !monthSites.some(s => s.id === currentSiteId)) {
                 currentSiteId = monthSites[0] ? monthSites[0].id : '';
             }
             initUI();
@@ -830,47 +978,85 @@
         if (!mo) { alert('請至少輸入要新增的月份（例：10月）'); return; }
         let val = y + mo;
 
-        if (appData[val]) { alert('此年月已存在！'); return; }
-        
-        let newSites = [
-            { id: 'qigu', name: '七股', title: '七股區圖書館耐震補強工程' },
-            { id: 'beiliao', name: '北寮里活動中心', title: '南化區北寮里活動中心耐震補強工程' },
-            { id: 'annan', name: '安南-溪頂', title: '安南區溪頂寮工程' },
-            { id: 'company', name: '公司', title: '公司內部行政作業' },
-            { id: 'warranty_pool', name: '保固中案場', title: '保固中各維修案場管理', isWarrantyRoot: true, fixed: true }
-        ];
+        if (appData[val]) {
+            alert('此年月已存在，已為您切換至該月份並同步上月工程！');
+            switchMonth(val);
+            return;
+        }
 
-        appData[val] = { sites: newSites, data: {}, logs: {}, meta: {}, customSiteNames: {}, warrantySubSites: { 'warranty_pool': [] } };
+        let sourceKey = getPreviousMonthKey(y, mo) || (appData[currentMonth] ? currentMonth : null);
+        let sourceMonth = sourceKey ? appData[sourceKey] : null;
+        let targetDaysCount = getDaysInMinguoMonth(y, mo);
+
+        let newSites = (sourceMonth && Array.isArray(sourceMonth.sites) && sourceMonth.sites.length > 0)
+            ? JSON.parse(JSON.stringify(sourceMonth.sites))
+            : [
+                { id: 'qigu', name: '七股', title: '七股區圖書館耐震補強工程' },
+                { id: 'beiliao', name: '北寮里活動中心', title: '南化區北寮里活動中心耐震補強工程' },
+                { id: 'annan', name: '安南-溪頂', title: '安南區溪頂寮工程' },
+                { id: 'company', name: '公司', title: '公司內部行政作業' },
+                { id: 'warranty_pool', name: '保固中案場', title: '保固中各維修案場管理', isWarrantyRoot: true, fixed: true }
+            ];
+
+        let newData = {};
+        let newLogs = {};
+        let newMeta = {};
+        let newCustomSiteNames = {};
+        let newWarrantySubSites = { 'warranty_pool': [] };
+
+        if (sourceMonth && sourceMonth.warrantySubSites) {
+            newWarrantySubSites = JSON.parse(JSON.stringify(sourceMonth.warrantySubSites));
+        }
+
         newSites.forEach(site => {
-            if (site.isWarrantyRoot) return;
-            let dayList = []; let siteLogs = {};
-            for (let i = 1; i <= 30; i++) {
-                dayList.push({ dayIndex: i, dateStr: `${i}日`, amWorkers: [], amOtherCount: 0, amProject: '', amTime: '', amPhotoName: '', amPhoto: '', amPhotoUrl: '', pmWorkers: [], pmOtherCount: 0, pmProject: '', pmTime: '', pmPhotoName: '', pmPhoto: '', pmPhotoUrl: '', note: '' });
-                siteLogs[i] = { 
-                    selectedSiteId: site.id, 
-                    weatherAm: '晴', 
-                    weatherPm: '晴', 
-                    progress: '', 
-                    trades: {}, 
-                    customTrades: [
-                        { name: "自訂工1", val: "" },
-                        { name: "自訂工2", val: "" },
-                        { name: "自訂工3", val: "" }
-                    ], 
-                    sampling: '', 
-                    notice: '', 
-                    important: '' 
-                };
+            if (site.isWarrantyRoot) {
+                if (!newWarrantySubSites[site.id]) newWarrantySubSites[site.id] = [];
+                return;
             }
-            appData[val].data[site.id] = { workers: [...defaultWorkers], days: dayList };
-            appData[val].logs[site.id] = siteLogs;
-            appData[val].meta[site.id] = { startDate: '', duration: 0, durationType: '日曆天', extension: 0, suspensionDate: '', resumptionDate: '' };
-            appData[val].customSiteNames[site.id] = site.title;
+
+            let srcSiteData = sourceMonth && sourceMonth.data ? sourceMonth.data[site.id] : null;
+            let srcWorkers = (srcSiteData && Array.isArray(srcSiteData.workers)) ? srcSiteData.workers : defaultWorkers;
+            let srcSiteLogs = sourceMonth && sourceMonth.logs ? sourceMonth.logs[site.id] : null;
+            let lastLog = srcSiteLogs ? srcSiteLogs[Object.keys(srcSiteLogs).slice(-1)[0]] : null;
+            let tplCustomTrades = lastLog ? lastLog.customTrades : null;
+
+            let payload = createEmptySiteMonthPayload(site.id, targetDaysCount, srcWorkers, tplCustomTrades);
+            newData[site.id] = payload.data;
+            newLogs[site.id] = payload.logs;
+
+            let srcMeta = sourceMonth && sourceMonth.meta ? sourceMonth.meta[site.id] : null;
+            newMeta[site.id] = srcMeta
+                ? JSON.parse(JSON.stringify(srcMeta))
+                : { startDate: '', duration: 0, durationType: '日曆天', extension: 0, suspensionDate: '', resumptionDate: '' };
+
+            let srcCustomName = sourceMonth && sourceMonth.customSiteNames ? sourceMonth.customSiteNames[site.id] : null;
+            newCustomSiteNames[site.id] = srcCustomName || site.title || site.name;
         });
-        saveDB(); currentMonth = val;
+
+        appData[val] = {
+            sites: newSites,
+            deletedSiteIds: [],
+            data: newData,
+            logs: newLogs,
+            meta: newMeta,
+            customSiteNames: newCustomSiteNames,
+            warrantySubSites: newWarrantySubSites
+        };
+
+        saveDB();
+        currentMonth = val;
+        if (!newSites.some(s => s.id === currentSiteId) && !['log_tab', 'export_tab'].includes(currentSiteId)) {
+            currentSiteId = newSites[0] ? newSites[0].id : '';
+        }
+
         document.getElementById('new-year-input').value = '';
         document.getElementById('new-month-input').value = '';
-        initMonthSelect(); initUI();
+        initMonthSelect();
+        initUI();
+
+        if (sourceKey) {
+            alert(`已建立「${val}」，並自動與「${sourceKey}」同步所有工程分頁與設定！（原本的 ${sourceKey} 仍完整保留，可隨時從上方「檢視年／月」切換回去）`);
+        }
     }
 
     function addNewSite() {
@@ -888,31 +1074,32 @@
             monthSites.push(newSiteObj);
         }
 
-        let dayList = []; let siteLogs = {};
-        for (let i = 1; i <= 30; i++) {
-            dayList.push({ dayIndex: i, dateStr: `${i}日`, amWorkers: [], amOtherCount: 0, amProject: '', amTime: '', amPhotoName: '', amPhoto: '', amPhotoUrl: '', pmWorkers: [], pmOtherCount: 0, pmProject: '', pmTime: '', pmPhotoName: '', pmPhoto: '', pmPhotoUrl: '', note: '' });
-            siteLogs[i] = { 
-                selectedSiteId: siteId, 
-                weatherAm: '晴', 
-                weatherPm: '晴', 
-                progress: '', 
-                trades: {}, 
-                customTrades: [
-                    { name: "自訂工1", val: "" },
-                    { name: "自訂工2", val: "" },
-                    { name: "自訂工3", val: "" }
-                ], 
-                sampling: '', 
-                notice: '', 
-                important: '' 
-            };
-        }
-        appData[currentMonth].data[siteId] = { workers: [...defaultWorkers], days: dayList };
-        appData[currentMonth].logs[siteId] = siteLogs;
+        let parsed = parseYearAndMonth(currentMonth);
+        let daysCount = getDaysInMinguoMonth(parsed.year, parsed.month);
+        let payload = createEmptySiteMonthPayload(siteId, daysCount);
+        appData[currentMonth].data[siteId] = payload.data;
+        appData[currentMonth].logs[siteId] = payload.logs;
         if (!appData[currentMonth].meta) appData[currentMonth].meta = {};
         appData[currentMonth].meta[siteId] = { startDate: '', duration: 0, durationType: '日曆天', extension: 0, suspensionDate: '', resumptionDate: '' };
         if (!appData[currentMonth].customSiteNames) appData[currentMonth].customSiteNames = {};
         appData[currentMonth].customSiteNames[siteId] = name;
+
+        // 若已有之後的月份（例如在 115年12月 新增案場時，116年1月 已存在），同步推播到後續月份
+        let curScore = parseInt(parsed.year, 10) * 12 + parseInt(parsed.month, 10);
+        Object.keys(appData)
+            .sort((a, b) => {
+                let pa = parseYearAndMonth(a);
+                let pb = parseYearAndMonth(b);
+                return (parseInt(pa.year, 10) * 12 + parseInt(pa.month, 10)) - (parseInt(pb.year, 10) * 12 + parseInt(pb.month, 10));
+            })
+            .forEach(mKey => {
+                let pm = parseYearAndMonth(mKey);
+                let mScore = parseInt(pm.year, 10) * 12 + parseInt(pm.month, 10);
+                if (mScore > curScore) {
+                    syncSitesFromPreviousMonth(mKey);
+                }
+            });
+
         saveDB(); currentSiteId = siteId;
         document.getElementById('new-site-name').value = '';
         initUI();
@@ -928,6 +1115,15 @@
         if (!confirm('確定刪除此案場？')) return;
         let monthSites = appData[currentMonth].sites;
         if (monthSites.length <= 1) { alert('至少保留一個案場！'); return; }
+
+        // 記錄此案場在當月已被手動刪除，避免後續自動同步上月工程時又被補回
+        if (!Array.isArray(appData[currentMonth].deletedSiteIds)) {
+            appData[currentMonth].deletedSiteIds = [];
+        }
+        if (!appData[currentMonth].deletedSiteIds.includes(siteId)) {
+            appData[currentMonth].deletedSiteIds.push(siteId);
+        }
+
         appData[currentMonth].sites = monthSites.filter(s => s.id !== siteId);
         delete appData[currentMonth].data[siteId];
         delete appData[currentMonth].logs[siteId];
@@ -952,6 +1148,7 @@
         if (!newName || !newName.trim()) return;
         let clean = newName.trim();
         site.name = clean;
+        site.customRenamed = true;
         saveDB(); initUI();
     }
 
@@ -990,12 +1187,10 @@
         initMonthSelect(); 
         initTabs();
 
-        const reportPane = document.getElementById('report-content-pane');
         const logPane = document.getElementById('log-content-pane');
         const exportPane = document.getElementById('export-content-pane');
         const dynamicArea = document.getElementById('dynamic-content-area');
         
-        if (reportPane) reportPane.style.display = 'none'; 
         if (logPane) logPane.style.display = 'none'; 
         if (exportPane) exportPane.style.display = 'none'; 
         if (dynamicArea) dynamicArea.style.display = 'none';
@@ -1003,11 +1198,7 @@
         const mainTitle = document.getElementById('main-title');
         let monthSites = (appData[currentMonth] && appData[currentMonth].sites) ? appData[currentMonth].sites : [];
 
-        if (currentSiteId === 'report_tab') {
-            if (reportPane) reportPane.style.display = 'block';
-            if (mainTitle) mainTitle.innerText = `📋 每日回報總覽`;
-            initReportPane();
-        } else if (currentSiteId === 'log_tab') {
+        if (currentSiteId === 'log_tab') {
             if (logPane) logPane.style.display = 'block';
             if (mainTitle) mainTitle.innerText = "📝 每日詳細施工日誌填報";
             initLogPane();
@@ -1060,12 +1251,6 @@
             }
             tabsContainer.appendChild(btn);
         });
-
-        const reportBtn = document.createElement('button');
-        reportBtn.className = `tab-btn report-tab ${currentSiteId === 'report_tab' ? 'active' : ''}`;
-        reportBtn.innerText = '📋 每日回報';
-        reportBtn.onclick = () => { currentSiteId = 'report_tab'; initUI(); };
-        tabsContainer.appendChild(reportBtn);
 
         const logBtn = document.createElement('button');
         logBtn.className = `tab-btn log-tab ${currentSiteId === 'log_tab' ? 'active' : ''}`;
@@ -1555,6 +1740,37 @@
     function updateField(dayIndex, fieldName, value) {
         if (appData[currentMonth].data[currentSiteId] && appData[currentMonth].data[currentSiteId].days[dayIndex]) {
             appData[currentMonth].data[currentSiteId].days[dayIndex][fieldName] = value;
+
+            if (fieldName === 'amProject' || fieldName === 'pmProject') {
+                let dayNum = dayIndex + 1;
+                if (!appData[currentMonth].logs) appData[currentMonth].logs = {};
+                if (!appData[currentMonth].logs[currentSiteId]) appData[currentMonth].logs[currentSiteId] = {};
+                let dayRow = appData[currentMonth].data[currentSiteId].days[dayIndex];
+                if (!appData[currentMonth].logs[currentSiteId][dayNum]) {
+                    appData[currentMonth].logs[currentSiteId][dayNum] = {
+                        selectedSiteId: currentSiteId,
+                        weatherAm: '晴',
+                        weatherPm: '晴',
+                        workersSummary: '',
+                        progress: buildCombinedProjectProgress(dayRow),
+                        progressManual: false,
+                        trades: {},
+                        customTrades: [
+                            { name: "自訂工1", val: "" },
+                            { name: "自訂工2", val: "" },
+                            { name: "自訂工3", val: "" }
+                        ],
+                        sampling: '',
+                        notice: '',
+                        important: ''
+                    };
+                } else {
+                    let logEntry = appData[currentMonth].logs[currentSiteId][dayNum];
+                    if (!logEntry.progressManual) {
+                        logEntry.progress = buildCombinedProjectProgress(dayRow);
+                    }
+                }
+            }
             saveDB();
         }
     }
@@ -1565,139 +1781,20 @@
         saveDB(); initUI(); alert('名單已更新！');
     }
 
-    function initReportPane() {
-        const select = document.getElementById('report-date-select');
-        if (!select) return;
-        let monthSites = (appData[currentMonth] && appData[currentMonth].sites) ? appData[currentMonth].sites : [];
-        let firstActiveSite = monthSites.find(s => !s.isWarrantyRoot) || monthSites[0];
-        if (!firstActiveSite) return;
-        let siteData = appData[currentMonth].data ? appData[currentMonth].data[firstActiveSite.id] : null;
-        select.innerHTML = '';
-        if (siteData && siteData.days) {
-            siteData.days.forEach((day, index) => {
-                let opt = document.createElement('option');
-                opt.value = index; opt.innerText = `${currentMonth}${day.dateStr}`;
-                select.appendChild(opt);
-            });
-        }
-
-        let todayDate = new Date();
-        let tYear = todayDate.getFullYear() - 1911;
-        let tMonth = todayDate.getMonth() + 1;
-        let tDay = todayDate.getDate();
-        let targetMonthStr = `${tYear}年${tMonth}月`;
-        let targetDayStr = `${tDay}日`;
-
-        if (targetMonthStr === currentMonth && siteData && siteData.days) {
-            let foundIndex = siteData.days.findIndex(d => d.dateStr === targetDayStr);
-            select.value = foundIndex !== -1 ? foundIndex : 0;
-        } else {
-            select.value = 0;
-        }
-
-        generateReport();
-    }
-
-    function generateReport() {
-        let select = document.getElementById('report-date-select');
-        if (!select) return;
-        let selectIndex = select.value;
-        if (selectIndex === undefined || selectIndex === '') return;
-        let monthSites = (appData[currentMonth] && appData[currentMonth].sites) ? appData[currentMonth].sites : [];
-        let monthDataObj = appData[currentMonth].data || {};
-        let firstActiveSite = monthSites.find(s => !s.isWarrantyRoot);
-        if (!firstActiveSite || !monthDataObj[firstActiveSite.id]) return;
-        let dayData = monthDataObj[firstActiveSite.id].days[selectIndex];
-        if (!dayData) return;
-        let fullDateStr = `${currentMonth}${dayData.dateStr}`;
-
-        let activeSitesAm = [];
-        let activeSitesPm = [];
-
-        monthSites.forEach(site => {
-            if (site.isWarrantyRoot) return;
-            let sData = monthDataObj[site.id];
-            if (!sData || !sData.days || !sData.days[selectIndex]) return;
-            let dData = sData.days[selectIndex];
-            
-            let hasAm = (dData.amWorkers && dData.amWorkers.length > 0) || (dData.amOtherCount > 0) || (dData.amProject && dData.amProject.trim() !== '');
-            let hasPm = (dData.pmWorkers && dData.pmWorkers.length > 0) || (dData.pmOtherCount > 0) || (dData.pmProject && dData.pmProject.trim() !== '');
-
-            if (hasAm) activeSitesAm.push({ site, dData });
-            if (hasPm) activeSitesPm.push({ site, dData });
-        });
-
-        let allActiveNames = Array.from(new Set([...activeSitesAm.map(i => i.site.name), ...activeSitesPm.map(i => i.site.name)]));
-        let detectedTag = document.getElementById('detected-sites-tag');
-        if (detectedTag) detectedTag.innerText = allActiveNames.length > 0 ? allActiveNames.join('、') : "（尚無紀錄）";
-
-        let reportBox = document.getElementById('report-output');
-        if (!reportBox) return;
-
-        if (activeSitesAm.length === 0 && activeSitesPm.length === 0) {
-            reportBox.innerText = "當日無任何案場有出工紀錄。";
-            return;
-        }
-
-        let amR = [];
-        activeSitesAm.forEach(({ site, dData }) => {
-            let sWorkers = (appData[currentMonth].data[site.id] && appData[currentMonth].data[site.id].workers) || [];
-            let expandedAm = getExpandedWorkerList(dData.amWorkers, dData.amOtherCount);
-            let sortedAmWorkers = sortSelectedWorkersBySiteMaster(expandedAm, sWorkers);
-            let amStr = sortedAmWorkers.length > 0 ? sortedAmWorkers.join('、') : '無';
-            let actualCount = getActualWorkerCount(dData.amWorkers, dData.amOtherCount);
-            let unworked = sWorkers.filter(w => !(dData.amWorkers || []).includes(w) && !(dData.pmWorkers || []).includes(w)).join('、') || '無';
-            amR.push(
-`上午出工：共${actualCount}人（${amStr}），未出工：${unworked}
-案場：${site.name}
-項目：${dData.amProject || '無'} (時間: ${dData.amTime || '未填'})`
-            );
-        });
-
-        let pmR = [];
-        activeSitesPm.forEach(({ site, dData }) => {
-            let sWorkers = (appData[currentMonth].data[site.id] && appData[currentMonth].data[site.id].workers) || [];
-            let expandedPm = getExpandedWorkerList(dData.pmWorkers, dData.pmOtherCount);
-            let sortedPmWorkers = sortSelectedWorkersBySiteMaster(expandedPm, sWorkers);
-            let pmStr = sortedPmWorkers.length > 0 ? sortedPmWorkers.join('、') : '無';
-            let actualCount = getActualWorkerCount(dData.pmWorkers, dData.pmOtherCount);
-            let unworked = sWorkers.filter(w => !(dData.amWorkers || []).includes(w) && !(dData.pmWorkers || []).includes(w)).join('、') || '無';
-            pmR.push(
-`下午出工：共${actualCount}人（${pmStr}），未出工：${unworked}
-案場：${site.name}
-項目：${dData.pmProject || '無'} (時間: ${dData.pmTime || '未填'})`
-            );
-        });
-
-        let reportText = "";
-        if (amR.length > 0) {
-            reportText += `${fullDateStr}，上午：\n----------------------------------------\n` + amR.join('\n\n');
-        }
-        if (pmR.length > 0) {
-            if (reportText !== "") reportText += "\n\n";
-            reportText += `${fullDateStr}，下午：\n----------------------------------------\n` + pmR.join('\n\n');
-        }
-
-        reportBox.innerText = reportText;
-    }
-
-    function copyReport() {
-        formatProgressOnBlur(document.getElementById('log-progress'));
-        navigator.clipboard.writeText(document.getElementById('report-output').innerText).then(() => alert('已複製！'));
-    }
-
     function initLogPane() {
         const select = document.getElementById('log-date-select');
         if (!select) return;
+        let parsed = parseYearAndMonth(currentMonth);
+        let daysCount = getDaysInMinguoMonth(parsed.year, parsed.month);
         select.innerHTML = '';
-        for (let i = 1; i <= 30; i++) { select.add(new Option(`${i}日`, i)); }
+        for (let i = 1; i <= daysCount; i++) { select.add(new Option(`${i}日`, i)); }
 
         let todayDate = new Date();
         let tMonth = todayDate.getMonth() + 1;
         let tDay = todayDate.getDate();
         let targetMonthStr = `${todayDate.getFullYear() - 1911}年${tMonth}月`;
 
-        if (targetMonthStr === currentMonth && tDay >= 1 && tDay <= 30) {
+        if (targetMonthStr === currentMonth && tDay >= 1 && tDay <= daysCount) {
             select.value = tDay;
         } else {
             select.value = 1;
@@ -1719,12 +1816,50 @@
             }
         });
 
-        if (currentSiteId && currentSiteId !== 'report_tab' && currentSiteId !== 'log_tab' && currentSiteId !== 'export_tab') {
+        if (currentSiteId && currentSiteId !== 'log_tab' && currentSiteId !== 'export_tab') {
             projSelect.value = currentSiteId;
         }
     }
 
     function onLogProjectChange() { renderLogForm(); }
+
+    function syncProjectItemsToLogProgress(forceOverwrite = false) {
+        let dateSelect = document.getElementById('log-date-select');
+        let projSelect = document.getElementById('log-project-select');
+        if (!dateSelect || !projSelect) return;
+        let dayIndex = parseInt(dateSelect.value);
+        let siteId = projSelect.value;
+        if (!siteId) return;
+
+        let dayRow = (appData[currentMonth].data && appData[currentMonth].data[siteId] && appData[currentMonth].data[siteId].days)
+            ? appData[currentMonth].data[siteId].days[dayIndex - 1]
+            : null;
+        let combinedProgress = buildCombinedProjectProgress(dayRow);
+
+        let log = appData[currentMonth].logs[siteId][dayIndex];
+        if (forceOverwrite) {
+            log.progressManual = false;
+            log.progress = combinedProgress;
+        } else if (!log.progressManual && combinedProgress) {
+            log.progress = combinedProgress;
+        }
+
+        const progressBox = document.getElementById('log-progress');
+        if (progressBox) {
+            progressBox.value = log.progress || '';
+        }
+        saveDB();
+        generateLogText();
+    }
+
+    function onManualProgressInput(textarea) {
+        let dayIndex = parseInt(document.getElementById('log-date-select').value);
+        let siteId = document.getElementById('log-project-select').value;
+        if (!siteId) return;
+        let log = appData[currentMonth].logs[siteId][dayIndex];
+        log.progressManual = textarea.value.trim() !== '';
+        saveLogData();
+    }
 
     function renderLogForm() {
         let dateSelect = document.getElementById('log-date-select');
@@ -1740,6 +1875,7 @@
                 weatherAm: '晴', 
                 weatherPm: '晴', 
                 progress: '', 
+                progressManual: false,
                 trades: {}, 
                 customTrades: [
                     { name: "自訂工1", val: "" },
@@ -1760,6 +1896,15 @@
             ];
         }
 
+        let dayRow = (appData[currentMonth].data && appData[currentMonth].data[siteId] && appData[currentMonth].data[siteId].days)
+            ? appData[currentMonth].data[siteId].days[dayIndex - 1]
+            : null;
+
+        let combinedProgress = buildCombinedProjectProgress(dayRow);
+        if (!log.progressManual && combinedProgress) {
+            log.progress = combinedProgress;
+        }
+
         document.getElementById('log-weekday').value = getWeekdayString(currentMonth, dayIndex);
         document.getElementById('log-weather-am').value = log.weatherAm || "晴";
         document.getElementById('log-weather-pm').value = log.weatherPm || "晴";
@@ -1768,15 +1913,12 @@
         document.getElementById('log-notice').value = log.notice || "";
         document.getElementById('log-important').value = log.important || "";
 
-        if (appData[currentMonth].data && appData[currentMonth].data[siteId] && appData[currentMonth].data[siteId].days) {
-            let sW = appData[currentMonth].data[siteId].days[dayIndex - 1];
-            if (sW) {
-                let masterWorkers = appData[currentMonth].data[siteId].workers || [];
-                let expandedAm = getExpandedWorkerList(sW.amWorkers, sW.amOtherCount);
-                let expandedPm = getExpandedWorkerList(sW.pmWorkers, sW.pmOtherCount);
-                let combinedWorkers = Array.from(new Set([...expandedAm, ...expandedPm]));
-                log.workersSummary = sortSelectedWorkersBySiteMaster(combinedWorkers, masterWorkers).join('、');
-            }
+        if (dayRow) {
+            let masterWorkers = appData[currentMonth].data[siteId].workers || [];
+            let expandedAm = getExpandedWorkerList(dayRow.amWorkers, dayRow.amOtherCount);
+            let expandedPm = getExpandedWorkerList(dayRow.pmWorkers, dayRow.pmOtherCount);
+            let combinedWorkers = Array.from(new Set([...expandedAm, ...expandedPm]));
+            log.workersSummary = sortSelectedWorkersBySiteMaster(combinedWorkers, masterWorkers).join('、');
         }
         document.getElementById('log-workers-summary').value = log.workersSummary || '';
 
@@ -1796,6 +1938,7 @@
             `;
         });
 
+        saveDB();
         generateLogText();
     }
 
@@ -1839,16 +1982,7 @@
     function formatProgressOnBlur(textarea) {
         let val = textarea.value;
         if (!val.trim()) return;
-        let lines = val.split('\n');
-        let blueBoxNums = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
-        let formatted = lines.map((line, idx) => {
-            let clean = line.replace(/^((?:\d{1,2}(?:\uFE0F?\u20E3)?|[①-⑽➊-➓])[\.、\s]*)/, '').trim();
-            if (!clean) return '';
-            let numSymbol = (idx < 10) ? blueBoxNums[idx] : `${idx + 1}.`;
-            return `${numSymbol} ${clean}`;
-        }).filter(l => l !== '').join('\n');
-        
-        textarea.value = formatted;
+        textarea.value = formatLinesWithBlueNumbers(val);
         saveLogData();
     }
 
@@ -1873,15 +2007,7 @@
         }
         let tText = tTextArr.join('\n');
         
-        let rawProgress = log.progress || '';
-        let lines = rawProgress.split('\n');
-        let blueBoxNums = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
-        let formattedProgress = lines.map((line, idx) => {
-            let clean = line.replace(/^((?:\d{1,2}(?:\uFE0F?\u20E3)?|[①-⑽➊-➓])[\.、\s]*)/, '').trim();
-            if (!clean) return '';
-            let numSymbol = (idx < 10) ? blueBoxNums[idx] : `${idx + 1}.`;
-            return `${numSymbol} ${clean}`;
-        }).filter(l => l !== '').join('\n');
+        let formattedProgress = formatLinesWithBlueNumbers(log.progress || '');
 
         document.getElementById('log-text-output').innerText = 
 `工程名稱：${pTitle}
@@ -2419,8 +2545,13 @@ ${tText}
                 return;
             }
             if (json && json.data && Object.keys(json.data).length > 0) {
-                appData = json.data;
+                let prevSelectedMonth = currentMonth;
+                appData = mergeCloudDataSafely(json.data);
                 checkDBIntegrity();
+                if (appData[prevSelectedMonth]) {
+                    currentMonth = prevSelectedMonth;
+                }
+                syncSitesFromPreviousMonth(currentMonth);
                 saveDB();
                 initUI();
                 if (syncStatus) syncStatus.innerText = "已同步雲端最新資料！";
