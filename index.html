@@ -398,7 +398,7 @@
             </div>
             <div style="margin-bottom: 15px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; flex-wrap: wrap; gap: 8px;">
-                    <label><strong>今日施工進度⬇️：</strong> <span style="font-size: 12px; color: #2b6cb0;">（自動帶入該日上／下午施工項目，亦可直接修改）</span></label>
+                    <label><strong>今日施工進度⬇️：</strong> <span style="font-size: 12px; color: #2b6cb0;">（自動帶入該日施工項目，亦可直接修改）</span></label>
                     <button type="button" class="btn btn-sm btn-teal" onclick="syncProjectItemsToLogProgress(true)">🔄 重新從施工項目帶入</button>
                 </div>
                 <textarea id="log-progress" rows="3" onblur="formatProgressOnBlur(this)" oninput="onManualProgressInput(this)" style="width: 100%; padding: 8px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; font-size: 14px;" placeholder="自動帶入當日施工項目；亦可自由換行打字，移開游標或複製時自動加上藍色數字編號"></textarea>
@@ -673,6 +673,15 @@
             d.amWorkers = Array.from(new Set([...(d.amWorkers || []), ...(d.pmWorkers || [])]));
             d.amOtherCount = Math.max(+d.amOtherCount || 0, +d.pmOtherCount || 0);
             d.pmWorkers = []; d.pmOtherCount = 0;
+            if (d.pmProject && d.pmProject.trim()) {
+                d.amProject = Array.from(new Set(`${d.amProject || ''}\n${d.pmProject}`.split('\n').map(x => x.trim()).filter(x => x))).join('\n');
+                d.pmProject = '';
+            }
+            if (d.pmTime) {
+                if (!d.amTime) d.amTime = d.pmTime;
+                else if (d.amTime !== d.pmTime) d.note = [d.note, `另一報班時間 ${d.pmTime}`].filter(x => x).join('；');
+                d.pmTime = '';
+            }
         })));
     }
 
@@ -1486,12 +1495,9 @@
                             <th style="width: 60px;">項次<div class="resizer" data-col="0"></div></th>
                             <th style="width: 110px;">日期<div class="resizer" data-col="1"></div></th>
                             <th style="width: 320px;">出工人員／工種<div class="resizer" data-col="2"></div></th>
-                            <th style="width: 150px;">上午施工項目<div class="resizer" data-col="3"></div></th>
-                            <th style="width: 110px;">上午報班時間<div class="resizer" data-col="4"></div></th>
-                            <th style="width: 155px;">上午報班照片<div class="resizer" data-col="5"></div></th>
-                            <th style="width: 150px;">下午施工項目<div class="resizer" data-col="7"></div></th>
-                            <th style="width: 110px;">下午報班時間<div class="resizer" data-col="8"></div></th>
-                            <th style="width: 155px;">下午報班照片<div class="resizer" data-col="9"></div></th>
+                            <th style="width: 150px;">施工項目<div class="resizer" data-col="3"></div></th>
+                            <th style="width: 110px;">報班時間<div class="resizer" data-col="4"></div></th>
+                            <th style="width: 155px;">報班照片<div class="resizer" data-col="5"></div></th>
                             <th style="width: 140px;">未出工人員<div class="resizer" data-col="10"></div></th>
                             <th style="width: 110px;">備註<div class="resizer" data-col="11"></div></th>
                         </tr>
@@ -1538,7 +1544,7 @@
         if (row.amPhotoName) {
             amDisplay = `
                 <div style="display:flex; align-items:center; justify-content:center; gap:4px;">
-                    <a href="javascript:void(0)" onclick="handlePhotoClick('${row.amPhoto || ''}', '${row.amPhotoName}', '${row.amPhotoUrl || ''}', '上午工項: ${row.amProject || '無'}')" class="photo-filename-link" title="${row.amPhotoName}">${row.amPhotoName}</a>
+                    <a href="javascript:void(0)" onclick="handlePhotoClick('${row.amPhoto || ''}', '${row.amPhotoName}', '${row.amPhotoUrl || ''}', '施工項目: ${row.amProject || '無'}')" class="photo-filename-link" title="${row.amPhotoName}">${row.amPhotoName}</a>
                     <button class="btn btn-sm" style="background:#e53e3e; color:#fff; padding:1px 4px; font-size:10px;" onclick="deleteRowPhoto(${index}, 'am')">❌</button>
                 </div>
             `;
@@ -1548,7 +1554,7 @@
         if (row.pmPhotoName) {
             pmDisplay = `
                 <div style="display:flex; align-items:center; justify-content:center; gap:4px;">
-                    <a href="javascript:void(0)" onclick="handlePhotoClick('${row.pmPhoto || ''}', '${row.pmPhotoName}', '${row.pmPhotoUrl || ''}', '下午工項: ${row.pmProject || '無'}')" class="photo-filename-link" title="${row.pmPhotoName}">${row.pmPhotoName}</a>
+                    <a href="javascript:void(0)" onclick="handlePhotoClick('${row.pmPhoto || ''}', '${row.pmPhotoName}', '${row.pmPhotoUrl || ''}', '施工項目: ${row.amProject || '無'}')" class="photo-filename-link" title="${row.pmPhotoName}">${row.pmPhotoName}</a>
                     <button class="btn btn-sm" style="background:#e53e3e; color:#fff; padding:1px 4px; font-size:10px;" onclick="deleteRowPhoto(${index}, 'pm')">❌</button>
                 </div>
             `;
@@ -1571,14 +1577,8 @@
             <td><textarea class="resizable-box" oninput="updateField(${index}, 'amProject', this.value)">${row.amProject || ''}</textarea></td>
             <td><input type="time" value="${row.amTime || ''}" onchange="updateField(${index}, 'amTime', this.value)" style="width: 80px; padding: 4px; font-size: 12px;"></td>
             <td>
-                <input type="file" accept="image/*" onchange="updateRowPhoto(${index}, 'am', this)" style="font-size: 10px; width: 110px; margin-bottom: 2px;">
-                ${amDisplay}
-            </td>
-            <td><textarea class="resizable-box" oninput="updateField(${index}, 'pmProject', this.value)">${row.pmProject || ''}</textarea></td>
-            <td><input type="time" value="${row.pmTime || ''}" onchange="updateField(${index}, 'pmTime', this.value)" style="width: 80px; padding: 4px; font-size: 12px;"></td>
-            <td>
-                <input type="file" accept="image/*" onchange="updateRowPhoto(${index}, 'pm', this)" style="font-size: 10px; width: 110px; margin-bottom: 2px;">
-                ${pmDisplay}
+                ${row.amPhotoName && row.pmPhotoName ? '' : `<input type="file" accept="image/*" onchange="updateRowPhoto(${index}, '${row.amPhotoName ? 'pm' : 'am'}', this)" style="font-size: 10px; width: 110px; margin-bottom: 2px;">`}
+                ${amDisplay}${pmDisplay}
             </td>
             <td><div style="text-align: left; padding: 4px;"><span class="unworked-display">${unworkedWorkers.length > 0 ? unworkedWorkers.join('、') : '無'}</span></div></td>
             <td><textarea class="resizable-box" style="min-height: 40px;" oninput="updateField(${index}, 'note', this.value)">${row.note || ''}</textarea></td>
@@ -1753,7 +1753,7 @@
             let siteName = currentSite ? currentSite.name : '工程';
             let dayNum = dayIndex + 1;
             
-            let formattedName = `${currentMonth}${dayNum}日_${siteName}_${session === 'am' ? '上午' : '下午'}報班.jpg`;
+            let formattedName = `${currentMonth}${dayNum}日_${siteName}_報班${session === 'am' ? '' : '2'}.jpg`;
 
             compressImage(file, 650, function(compressedUrl) {
                 let siteData = appData[currentMonth].data[currentSiteId];
@@ -2199,10 +2199,8 @@ ${tText}
                 <th style="width:100px;">日期</th>
                 <th style="width:70px;">出工人數</th>
                 <th style="width:170px;">出工名單</th>
-                <th>上午工項</th>
-                <th style="width:155px;">上午照片</th>
-                <th>下午工項</th>
-                <th style="width:155px;">下午照片</th>
+                <th>施工項目</th>
+                <th style="width:155px;">報班照片</th>
                 <th style="width:170px;">未出工人員</th>
                 <th style="width:110px;">備註</th>
             </tr></thead><tbody>`;
@@ -2218,12 +2216,12 @@ ${tText}
                 
                 let amPhotoLink = '<span style="color:#cbd5e0;">無</span>';
                 if (d.amPhotoName) {
-                    amPhotoLink = `<a href="javascript:void(0)" onclick="handlePhotoClick('${d.amPhoto || ''}', '${d.amPhotoName}', '${d.amPhotoUrl || ''}', '上午工項: ${d.amProject || '無'}')" class="photo-filename-link" title="${d.amPhotoName}">${d.amPhotoName}</a>`;
+                    amPhotoLink = `<a href="javascript:void(0)" onclick="handlePhotoClick('${d.amPhoto || ''}', '${d.amPhotoName}', '${d.amPhotoUrl || ''}', '施工項目: ${d.amProject || '無'}')" class="photo-filename-link" title="${d.amPhotoName}">${d.amPhotoName}</a>`;
                 }
                 
                 let pmPhotoLink = '<span style="color:#cbd5e0;">無</span>';
                 if (d.pmPhotoName) {
-                    pmPhotoLink = `<a href="javascript:void(0)" onclick="handlePhotoClick('${d.pmPhoto || ''}', '${d.pmPhotoName}', '${d.pmPhotoUrl || ''}', '下午工項: ${d.pmProject || '無'}')" class="photo-filename-link" title="${d.pmPhotoName}">${d.pmPhotoName}</a>`;
+                    pmPhotoLink = `<a href="javascript:void(0)" onclick="handlePhotoClick('${d.pmPhoto || ''}', '${d.pmPhotoName}', '${d.pmPhotoUrl || ''}', '施工項目: ${d.amProject || '無'}')" class="photo-filename-link" title="${d.pmPhotoName}">${d.pmPhotoName}</a>`;
                 }
 
                 html += `<tr>
@@ -2231,9 +2229,7 @@ ${tText}
                     <td>${actualAmCount + getTradeTotal(site.id, d.dayIndex)}人</td>
                     <td style="text-align:left;">${getRosterText(sortedAmWorkers, site.id, d.dayIndex)}</td>
                     <td style="text-align:left;">${d.amProject || ''}</td>
-                    <td>${amPhotoLink}</td>
-                    <td style="text-align:left;">${d.pmProject || ''}</td>
-                    <td>${pmPhotoLink}</td>
+                    <td>${[d.amPhotoName ? amPhotoLink : '', d.pmPhotoName ? pmPhotoLink : ''].filter(x => x).join('<br>') || amPhotoLink}</td>
                     <td style="text-align:left;">${unworked}</td>
                     <td>${d.note || ''}</td>
                 </tr>`;
@@ -2349,7 +2345,7 @@ ${tText}
                 ws.addRow([`${currentMonth} - ${displayTitle} 出工總表`]);
                 ws.addRow([`開工日期: ${meta.startDate || '未填'}  |  完工工期: 自動計算  |  工期: ${meta.duration || 0} ${meta.durationType || '日曆天'}  |  展延: ${meta.extension || 0}  |  停工: ${meta.suspensionDate || '無'}  |  復工: ${meta.resumptionDate || '無'}`]);
                 ws.addRow([]);
-                ws.addRow(['項次', '日期', '出工人數', '出工名單', '上午工項', '上午時間', '下午工項', '下午時間', '未出工人員', '備註']);
+                ws.addRow(['項次', '日期', '出工人數', '出工名單', '施工項目', '報班時間', '未出工人員', '備註']);
 
                 (sData.days || []).forEach(d => {
                     let expandedAm = getExpandedWorkerList(d.amWorkers, d.amOtherCount);
@@ -2363,7 +2359,6 @@ ${tText}
                     ws.addRow([
                         d.dayIndex, `${currentMonth}${d.dateStr}`, 
                         actualAmCount + getTradeTotal(site.id, d.dayIndex), getRosterText(sortedAm, site.id, d.dayIndex), d.amProject || '', d.amTime || '', 
-                        d.pmProject || '', d.pmTime || '', 
                         unworked, d.note || ''
                     ]);
 
@@ -2371,7 +2366,6 @@ ${tText}
                         allPhotosToEmbed.push({
                             siteName: site.name,
                             dateStr: `${currentMonth}${d.dateStr}`,
-                            session: '上午',
                             project: d.amProject || '無',
                             base64: d.amPhoto
                         });
@@ -2380,8 +2374,7 @@ ${tText}
                         allPhotosToEmbed.push({
                             siteName: site.name,
                             dateStr: `${currentMonth}${d.dateStr}`,
-                            session: '下午',
-                            project: d.pmProject || '無',
+                            project: d.amProject || '無',
                             base64: d.pmPhoto
                         });
                     }
@@ -2391,12 +2384,11 @@ ${tText}
             }
 
             let photoSheet = workbook.addWorksheet("📷 施工照片總覽");
-            photoSheet.addRow(['項次', '案場名稱', '報班日期', '時段', '施工項目', '實體施工照片']);
+            photoSheet.addRow(['項次', '案場名稱', '報班日期', '施工項目', '實體施工照片']);
             photoSheet.columns = [
                 { width: 8 },
                 { width: 20 },
                 { width: 16 },
-                { width: 10 },
                 { width: 35 },
                 { width: 32 }
             ];
@@ -2408,7 +2400,7 @@ ${tText}
                     let p = allPhotosToEmbed[i];
                     let rNum = i + 2;
                     
-                    let row = photoSheet.addRow([i + 1, p.siteName, p.dateStr, p.session, p.project, '']);
+                    let row = photoSheet.addRow([i + 1, p.siteName, p.dateStr, p.project, '']);
                     row.height = 110;
 
                     let imageId = workbook.addImage({
@@ -2417,7 +2409,7 @@ ${tText}
                     });
 
                     photoSheet.addImage(imageId, {
-                        tl: { col: 5.1, row: rNum - 0.9 },
+                        tl: { col: 4.1, row: rNum - 0.9 },
                         ext: { width: 140, height: 100 },
                         editAs: 'oneCell'
                     });
@@ -2462,7 +2454,7 @@ ${tText}
             ws.addRow([`${currentMonth} - ${displayTitle} 出工總表`]);
             ws.addRow([`開工日期: ${meta.startDate || '未填'}  |  完工工期: 自動計算  |  工期: ${meta.duration || 0} ${meta.durationType || '日曆天'}  |  展延: ${meta.extension || 0}  |  停工: ${meta.suspensionDate || '無'}  |  復工: ${meta.resumptionDate || '無'}`]);
             ws.addRow([]);
-            ws.addRow(['項次', '日期', '出工人數', '出工名單', '上午工項', '上午時間', '下午工項', '下午時間', '未出工人員', '備註']);
+            ws.addRow(['項次', '日期', '出工人數', '出工名單', '施工項目', '報班時間', '未出工人員', '備註']);
 
             let photosToEmbed = [];
 
@@ -2478,14 +2470,12 @@ ${tText}
                 ws.addRow([
                     d.dayIndex, `${currentMonth}${d.dateStr}`, 
                     actualAmCount + getTradeTotal(site.id, d.dayIndex), getRosterText(sortedAm, site.id, d.dayIndex), d.amProject || '', d.amTime || '', 
-                    d.pmProject || '', d.pmTime || '', 
                     unworked, d.note || ''
                 ]);
 
                 if (d.amPhoto && d.amPhoto.startsWith('data:image')) {
                     photosToEmbed.push({
                         dateStr: `${currentMonth}${d.dateStr}`,
-                        session: '上午',
                         project: d.amProject || '無',
                         base64: d.amPhoto
                     });
@@ -2493,8 +2483,7 @@ ${tText}
                 if (d.pmPhoto && d.pmPhoto.startsWith('data:image')) {
                     photosToEmbed.push({
                         dateStr: `${currentMonth}${d.dateStr}`,
-                        session: '下午',
-                        project: d.pmProject || '無',
+                        project: d.amProject || '無',
                         base64: d.pmPhoto
                     });
                 }
@@ -2503,12 +2492,11 @@ ${tText}
             ws.columns.forEach(col => { col.width = 16; });
 
             let photoSheet = workbook.addWorksheet("📷 施工照片總覽");
-            photoSheet.addRow(['項次', '案場名稱', '報班日期', '時段', '施工項目', '實體施工照片']);
+            photoSheet.addRow(['項次', '案場名稱', '報班日期', '施工項目', '實體施工照片']);
             photoSheet.columns = [
                 { width: 8 },
                 { width: 20 },
                 { width: 16 },
-                { width: 10 },
                 { width: 35 },
                 { width: 32 }
             ];
@@ -2519,7 +2507,7 @@ ${tText}
                 for (let i = 0; i < photosToEmbed.length; i++) {
                     let p = photosToEmbed[i];
                     let rNum = i + 2;
-                    let row = photoSheet.addRow([i + 1, site.name, p.dateStr, p.session, p.project, '']);
+                    let row = photoSheet.addRow([i + 1, site.name, p.dateStr, p.project, '']);
                     row.height = 110;
 
                     let imageId = workbook.addImage({
@@ -2528,7 +2516,7 @@ ${tText}
                     });
 
                     photoSheet.addImage(imageId, {
-                        tl: { col: 5.1, row: rNum - 0.9 },
+                        tl: { col: 4.1, row: rNum - 0.9 },
                         ext: { width: 140, height: 100 },
                         editAs: 'oneCell'
                     });
@@ -2562,13 +2550,13 @@ ${tText}
         (sData.days || []).forEach(d => {
             if (d.amPhoto && d.amPhoto.startsWith('data:image')) {
                 let base64Data = d.amPhoto.split(',')[1];
-                let filename = d.amPhotoName || `${currentMonth}${d.dayIndex}日_${site.name}_上午報班.jpg`;
+                let filename = d.amPhotoName || `${currentMonth}${d.dayIndex}日_${site.name}_報班.jpg`;
                 folder.file(filename, base64Data, { base64: true });
                 photoCount++;
             }
             if (d.pmPhoto && d.pmPhoto.startsWith('data:image')) {
                 let base64Data = d.pmPhoto.split(',')[1];
-                let filename = d.pmPhotoName || `${currentMonth}${d.dayIndex}日_${site.name}_下午報班.jpg`;
+                let filename = d.pmPhotoName || `${currentMonth}${d.dayIndex}日_${site.name}_報班2.jpg`;
                 folder.file(filename, base64Data, { base64: true });
                 photoCount++;
             }
