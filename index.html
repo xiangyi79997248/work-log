@@ -647,6 +647,11 @@
                 dstMonth.customSiteNames[srcSite.id] = srcTitle;
                 changed = true;
             } else {
+                let sm = (srcMonth.meta || {})[srcSite.id];
+                if (sm && sm.startDate && !(dstMonth.meta[srcSite.id] || {}).startDate) {
+                    dstMonth.meta[srcSite.id] = { ...sm };
+                    changed = true;
+                }
                 // 若案場已存在且沒有自訂覆寫，保持分頁顯示名稱同步
                 if (!existing.customRenamed && existing.name !== srcSite.name) {
                     existing.name = srcSite.name;
@@ -656,6 +661,86 @@
         });
 
         return changed;
+    }
+
+    // ===== 出工合併、工種連動、跨月連動 =====
+    function monthScore(k) { let m = k.match(/^(\d+)年(\d+)月$/); return m ? m[1] * 12 + +m[2] : 0; }
+    function laterMonths(k) { return Object.keys(appData).filter(x => monthScore(x) > monthScore(k)); }
+
+    // 舊資料的上午、下午出工合併成一份（同名只算一次，其他人數取較大者）
+    function unifyWorkers() {
+        Object.values(appData).forEach(m => Object.values(m.data || {}).forEach(sd => (sd.days || []).forEach(d => {
+            d.amWorkers = Array.from(new Set([...(d.amWorkers || []), ...(d.pmWorkers || [])]));
+            d.amOtherCount = Math.max(+d.amOtherCount || 0, +d.pmOtherCount || 0);
+            d.pmWorkers = []; d.pmOtherCount = 0;
+        })));
+    }
+
+    function ensureLog(siteId, day) {
+        let logs = appData[currentMonth].logs;
+        if (!logs[siteId]) logs[siteId] = {};
+        if (!logs[siteId][day]) logs[siteId][day] = { weatherAm: '晴', weatherPm: '晴', progress: '', progressManual: false, trades: {}, sampling: '', notice: '', important: '',
+            customTrades: [1, 2, 3].map(i => ({ name: '自訂工' + i, val: '' })) };
+        let log = logs[siteId][day];
+        if (!log.trades) log.trades = {};
+        if (!log.customTrades) log.customTrades = [];
+        return log;
+    }
+
+    function getTradeEntries(siteId, day) {
+        let log = ((appData[currentMonth].logs || {})[siteId] || {})[day] || {};
+        return [...tradeList.map(t => [t, (log.trades || {})[t]]), ...(log.customTrades || []).map(c => [c.name, c.val])]
+            .filter(e => parseFloat(e[1]) > 0);
+    }
+    function getTradeTotal(siteId, day) { return getTradeEntries(siteId, day).reduce((n, e) => n + parseFloat(e[1]), 0); }
+    function getTradeText(siteId, day) { return getTradeEntries(siteId, day).map(e => `${e[0]}${e[1]}人`).join('、'); }
+    function getRosterText(names, siteId, day) { return [...names, ...getTradeEntries(siteId, day).map(e => `${e[0]}*${e[1]}`)].join('、') || '無'; }
+
+    function setRowTrade(index, name, val) {
+        if (!name) return;
+        let log = ensureLog(currentSiteId, index + 1);
+        let custom = log.customTrades.find(c => c.name === name);
+        if (custom) custom.val = val; else log.trades[name] = val;
+        saveDB(); updateSingleRowUI(index);
+    }
+
+    function getTradeCellHTML(row, index) {
+        let entries = getTradeEntries(currentSiteId, index + 1);
+        let log = ((appData[currentMonth].logs || {})[currentSiteId] || {})[index + 1] || {};
+        let names = [...tradeList, ...(log.customTrades || []).map(c => c.name)].filter(n => n && !entries.some(e => e[0] === n));
+        let total = getActualWorkerCount(row.amWorkers, row.amOtherCount) + getTradeTotal(currentSiteId, index + 1);
+        return entries.map(e => `<label class="worker-badge">${e[0]} <input type="number" min="0" value="${e[1]}" style="width:44px;" onchange="setRowTrade(${index}, '${e[0]}', this.value)"> 人</label>`).join('')
+            + `<select onchange="setRowTrade(${index}, this.value, '1')"><option value="">＋ 工種</option>${names.map(n => `<option>${n}</option>`).join('')}</select>
+               <strong style="white-space:nowrap;">合計 ${total} 人</strong>`;
+    }
+
+    // 本月修改的工程設定，往後的月份一起更新（之前的月份不變）
+    function carryForward(fromKey, siteId) {
+        let src = appData[fromKey];
+        laterMonths(fromKey).forEach(k => {
+            let dst = appData[k], site = (dst.sites || []).find(s => s.id === siteId);
+            if (!site) return;
+            let from = src.sites.find(s => s.id === siteId);
+            if (!from) return;
+            Object.assign(site, from);
+            if (src.meta && src.meta[siteId]) { dst.meta = dst.meta || {}; dst.meta[siteId] = { ...src.meta[siteId] }; }
+            if (src.customSiteNames && src.customSiteNames[siteId] !== undefined) dst.customSiteNames[siteId] = src.customSiteNames[siteId];
+            if (src.data[siteId] && dst.data[siteId]) dst.data[siteId].workers = [...(src.data[siteId].workers || [])];
+        });
+    }
+
+    // 到了新的月份就自動建立，沿用上月的工程、開工日期、名單
+    function ensureMonthsToToday() {
+        let now = new Date(), target = (now.getFullYear() - 1911) * 12 + now.getMonth() + 1;
+        let last = Object.keys(appData).sort((a, b) => monthScore(a) - monthScore(b)).pop();
+        while (last && monthScore(last) && monthScore(last) < target) {
+            let n = monthScore(last), key = `${Math.floor(n / 12)}年${n % 12 + 1}月`;
+            appData[key] = { autoCreated: true, sites: appData[last].sites.filter(s => s.isWarrantyRoot).map(s => ({ ...s })),
+                deletedSiteIds: [], data: {}, logs: {}, meta: {}, customSiteNames: {},
+                warrantySubSites: JSON.parse(JSON.stringify(appData[last].warrantySubSites || {})) };
+            syncSitesFromPreviousMonth(key);
+            last = key;
+        }
     }
 
     function getInitialDB() {
@@ -745,6 +830,9 @@
         });
     }
     checkDBIntegrity();
+    unifyWorkers();
+    ensureMonthsToToday();
+    saveDB();
 
     let todayObj = new Date();
     let currentMinguoYear = todayObj.getFullYear() - 1911;
@@ -816,6 +904,14 @@
                 let prevSelectedMonth = currentMonth;
                 appData = mergeCloudDataSafely(json.data);
                 checkDBIntegrity();
+                unifyWorkers();
+                // 本機自動建立、雲端還沒有的月份，改用雲端最新的工程設定
+                Object.keys(appData).filter(k => appData[k].autoCreated && !json.data[k])
+                    .sort((a, b) => monthScore(a) - monthScore(b)).forEach(k => {
+                        let p = parseYearAndMonth(k), prev = getPreviousMonthKey(p.year, p.month);
+                        if (prev) appData[prev].sites.forEach(s => carryForward(prev, s.id));
+                    });
+                ensureMonthsToToday();
                 if (appData[prevSelectedMonth]) {
                     currentMonth = prevSelectedMonth;
                 }
@@ -1149,6 +1245,7 @@
         let clean = newName.trim();
         site.name = clean;
         site.customRenamed = true;
+        carryForward(currentMonth, siteId);
         saveDB(); initUI();
     }
 
@@ -1160,6 +1257,7 @@
         let site = appData[currentMonth].sites.find(s => s.id === currentSiteId);
         if (site) {
             site.title = cleanVal;
+            carryForward(currentMonth, currentSiteId);
         }
 
         const mainTitle = document.getElementById('main-title');
@@ -1387,11 +1485,10 @@
                         <tr>
                             <th style="width: 60px;">項次<div class="resizer" data-col="0"></div></th>
                             <th style="width: 110px;">日期<div class="resizer" data-col="1"></div></th>
-                            <th style="width: 320px;">上午出工人員<div class="resizer" data-col="2"></div></th>
+                            <th style="width: 320px;">出工人員／工種<div class="resizer" data-col="2"></div></th>
                             <th style="width: 150px;">上午施工項目<div class="resizer" data-col="3"></div></th>
                             <th style="width: 110px;">上午報班時間<div class="resizer" data-col="4"></div></th>
                             <th style="width: 155px;">上午報班照片<div class="resizer" data-col="5"></div></th>
-                            <th style="width: 320px;">下午出工人員<div class="resizer" data-col="6"></div></th>
                             <th style="width: 150px;">下午施工項目<div class="resizer" data-col="7"></div></th>
                             <th style="width: 110px;">下午報班時間<div class="resizer" data-col="8"></div></th>
                             <th style="width: 155px;">下午報班照片<div class="resizer" data-col="9"></div></th>
@@ -1465,9 +1562,10 @@
                     ${sortedWorkers.map(w => `<label class="worker-badge"><input type="checkbox" value="${w}" ${amList.includes(w) ? 'checked' : ''} onchange="updateWorker(${index}, 'am', '${w}', this.checked)">${w}</label>`).join('')}
                     <div class="other-worker-badge">
                         <span>其他:</span>
-                        <input type="number" min="0" max="99" value="${amOther}" placeholder="0" oninput="updateOtherWorkerCount(${index}, 'am', this.value)">
+                        <input type="number" min="0" max="99" value="${amOther}" placeholder="0" onchange="updateOtherWorkerCount(${index}, 'am', this.value)">
                         <span>人</span>
                     </div>
+                    ${getTradeCellHTML(row, index)}
                 </div>
             </td>
             <td><textarea class="resizable-box" oninput="updateField(${index}, 'amProject', this.value)">${row.amProject || ''}</textarea></td>
@@ -1475,16 +1573,6 @@
             <td>
                 <input type="file" accept="image/*" onchange="updateRowPhoto(${index}, 'am', this)" style="font-size: 10px; width: 110px; margin-bottom: 2px;">
                 ${amDisplay}
-            </td>
-            <td>
-                <div class="worker-selector">
-                    ${sortedWorkers.map(w => `<label class="worker-badge"><input type="checkbox" value="${w}" ${pmList.includes(w) ? 'checked' : ''} onchange="updateWorker(${index}, 'pm', '${w}', this.checked)">${w}</label>`).join('')}
-                    <div class="other-worker-badge">
-                        <span>其他:</span>
-                        <input type="number" min="0" max="99" value="${pmOther}" placeholder="0" oninput="updateOtherWorkerCount(${index}, 'pm', this.value)">
-                        <span>人</span>
-                    </div>
-                </div>
             </td>
             <td><textarea class="resizable-box" oninput="updateField(${index}, 'pmProject', this.value)">${row.pmProject || ''}</textarea></td>
             <td><input type="time" value="${row.pmTime || ''}" onchange="updateField(${index}, 'pmTime', this.value)" style="width: 80px; padding: 4px; font-size: 12px;"></td>
@@ -1507,6 +1595,7 @@
             dayData.pmOtherCount = count;
         }
         saveDB();
+        updateSingleRowUI(dayIndex);
     }
 
     function openImageModal(dataUrl, captionText) {
@@ -1627,6 +1716,7 @@
         
         appData[currentMonth].meta[currentSiteId] = meta;
         calculateProjectMetaValues(meta);
+        carryForward(currentMonth, currentSiteId);
         saveDB();
     }
 
@@ -1778,6 +1868,7 @@
     function updateWorkerList() {
         let inputVal = document.getElementById('worker-list-input').value;
         appData[currentMonth].data[currentSiteId].workers = inputVal.split(',').map(w => w.trim()).filter(w => w !== '');
+        carryForward(currentMonth, currentSiteId);
         saveDB(); initUI(); alert('名單已更新！');
     }
 
@@ -1953,7 +2044,11 @@
     function updateCustomTradeName(idx, val) {
         let dayIndex = parseInt(document.getElementById('log-date-select').value);
         let siteId = document.getElementById('log-project-select').value;
-        appData[currentMonth].logs[siteId][dayIndex].customTrades[idx].name = val;
+        [currentMonth, ...laterMonths(currentMonth)].forEach(k => {
+            Object.entries((appData[k].logs || {})[siteId] || {}).forEach(([d, log]) => {
+                if ((k !== currentMonth || +d >= dayIndex) && log.customTrades && log.customTrades[idx]) log.customTrades[idx].name = val;
+            });
+        });
         saveDB(); generateLogText();
     }
 
@@ -2102,12 +2197,10 @@ ${tText}
             `;
             html += `<div class="table-responsive"><table><thead><tr>
                 <th style="width:100px;">日期</th>
-                <th style="width:70px;">上午人數</th>
-                <th style="width:170px;">上午出工名單</th>
+                <th style="width:70px;">出工人數</th>
+                <th style="width:170px;">出工名單</th>
                 <th>上午工項</th>
                 <th style="width:155px;">上午照片</th>
-                <th style="width:70px;">下午人數</th>
-                <th style="width:170px;">下午出工名單</th>
                 <th>下午工項</th>
                 <th style="width:155px;">下午照片</th>
                 <th style="width:170px;">未出工人員</th>
@@ -2135,12 +2228,10 @@ ${tText}
 
                 html += `<tr>
                     <td>${currentMonth}${d.dateStr}</td>
-                    <td>${actualAmCount}人</td>
-                    <td style="text-align:left;">${sortedAmWorkers.join('、') || '無'}</td>
+                    <td>${actualAmCount + getTradeTotal(site.id, d.dayIndex)}人</td>
+                    <td style="text-align:left;">${getRosterText(sortedAmWorkers, site.id, d.dayIndex)}</td>
                     <td style="text-align:left;">${d.amProject || ''}</td>
                     <td>${amPhotoLink}</td>
-                    <td>${actualPmCount}人</td>
-                    <td style="text-align:left;">${sortedPmWorkers.join('、') || '無'}</td>
                     <td style="text-align:left;">${d.pmProject || ''}</td>
                     <td>${pmPhotoLink}</td>
                     <td style="text-align:left;">${unworked}</td>
@@ -2258,7 +2349,7 @@ ${tText}
                 ws.addRow([`${currentMonth} - ${displayTitle} 出工總表`]);
                 ws.addRow([`開工日期: ${meta.startDate || '未填'}  |  完工工期: 自動計算  |  工期: ${meta.duration || 0} ${meta.durationType || '日曆天'}  |  展延: ${meta.extension || 0}  |  停工: ${meta.suspensionDate || '無'}  |  復工: ${meta.resumptionDate || '無'}`]);
                 ws.addRow([]);
-                ws.addRow(['項次', '日期', '上午人數', '上午出工名單', '上午工項', '上午時間', '下午人數', '下午出工名單', '下午工項', '下午時間', '未出工人員', '備註']);
+                ws.addRow(['項次', '日期', '出工人數', '出工名單', '上午工項', '上午時間', '下午工項', '下午時間', '未出工人員', '備註']);
 
                 (sData.days || []).forEach(d => {
                     let expandedAm = getExpandedWorkerList(d.amWorkers, d.amOtherCount);
@@ -2271,8 +2362,8 @@ ${tText}
 
                     ws.addRow([
                         d.dayIndex, `${currentMonth}${d.dateStr}`, 
-                        actualAmCount, sortedAm.join('、'), d.amProject || '', d.amTime || '', 
-                        actualPmCount, sortedPm.join('、'), d.pmProject || '', d.pmTime || '', 
+                        actualAmCount + getTradeTotal(site.id, d.dayIndex), getRosterText(sortedAm, site.id, d.dayIndex), d.amProject || '', d.amTime || '', 
+                        d.pmProject || '', d.pmTime || '', 
                         unworked, d.note || ''
                     ]);
 
@@ -2371,7 +2462,7 @@ ${tText}
             ws.addRow([`${currentMonth} - ${displayTitle} 出工總表`]);
             ws.addRow([`開工日期: ${meta.startDate || '未填'}  |  完工工期: 自動計算  |  工期: ${meta.duration || 0} ${meta.durationType || '日曆天'}  |  展延: ${meta.extension || 0}  |  停工: ${meta.suspensionDate || '無'}  |  復工: ${meta.resumptionDate || '無'}`]);
             ws.addRow([]);
-            ws.addRow(['項次', '日期', '上午人數', '上午出工名單', '上午工項', '上午時間', '下午人數', '下午出工名單', '下午工項', '下午時間', '未出工人員', '備註']);
+            ws.addRow(['項次', '日期', '出工人數', '出工名單', '上午工項', '上午時間', '下午工項', '下午時間', '未出工人員', '備註']);
 
             let photosToEmbed = [];
 
@@ -2386,8 +2477,8 @@ ${tText}
 
                 ws.addRow([
                     d.dayIndex, `${currentMonth}${d.dateStr}`, 
-                    actualAmCount, sortedAm.join('、'), d.amProject || '', d.amTime || '', 
-                    actualPmCount, sortedPm.join('、'), d.pmProject || '', d.pmTime || '', 
+                    actualAmCount + getTradeTotal(site.id, d.dayIndex), getRosterText(sortedAm, site.id, d.dayIndex), d.amProject || '', d.amTime || '', 
+                    d.pmProject || '', d.pmTime || '', 
                     unworked, d.note || ''
                 ]);
 
@@ -2548,6 +2639,14 @@ ${tText}
                 let prevSelectedMonth = currentMonth;
                 appData = mergeCloudDataSafely(json.data);
                 checkDBIntegrity();
+                unifyWorkers();
+                // 本機自動建立、雲端還沒有的月份，改用雲端最新的工程設定
+                Object.keys(appData).filter(k => appData[k].autoCreated && !json.data[k])
+                    .sort((a, b) => monthScore(a) - monthScore(b)).forEach(k => {
+                        let p = parseYearAndMonth(k), prev = getPreviousMonthKey(p.year, p.month);
+                        if (prev) appData[prev].sites.forEach(s => carryForward(prev, s.id));
+                    });
+                ensureMonthsToToday();
                 if (appData[prevSelectedMonth]) {
                     currentMonth = prevSelectedMonth;
                 }
